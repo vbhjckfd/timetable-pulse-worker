@@ -108,3 +108,13 @@ test('message rate is capped per second', () => {
   assert.equal(allowMessage(win, NOW + 500), null);
   assert.ok(allowMessage(win, NOW + 1000), 'new second, new budget');
 });
+
+test('games today count up within a Kyiv day and restart on the next one', async () => {
+  const { gamesToday, kyivDay } = await import('../src/pong.js');
+  // 22:30 UTC on 1 Dec is already 2 Dec in Kyiv (UTC+2 in winter).
+  assert.equal(kyivDay(Date.UTC(2026, 11, 1, 22, 30)), '2026-12-02');
+  const day = '2026-12-02';
+  assert.deepEqual(gamesToday(undefined, day, 1), { day, n: 1 });
+  assert.deepEqual(gamesToday({ day, n: 4 }, day, 2), { day, n: 6 });
+  assert.deepEqual(gamesToday({ day: '2026-12-01', n: 9 }, day, 0), { day, n: 0 });
+});

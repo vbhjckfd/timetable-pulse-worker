@@ -1,4 +1,5 @@
-import { pairUp, parseMessage, scoreMiss, allowMessage } from './pong.js';
+import { recordEvent } from './newrelic.js';
+import { pairUp, parseMessage, scoreMiss, allowMessage, gamesToday, kyivDay } from './pong.js';
 
 // Matched players silent this long are dropped — a backgrounded tab or a lost
 // phone signal would otherwise hold the partner in a dead match forever.
@@ -23,11 +24,21 @@ const close = (ws, reason) => {
  * validated frames between partners. All per-player state lives in the socket
  * attachment, so it survives hibernation.
  *
- * Attachment: { id, stop, since, partner?, role?, score?, seen }
+ * Attachment: { id, stop, since, partner?, role?, score?, seen, matchedAt?, sameStop?, ended? }
+ * `ended` marks a match already reported, so the closes that follow do not
+ * report it again or tell an already-finished partner that the other one left.
  */
+const matchAttrs = (me, now) => ({
+  sameStop: !!me.sameStop,
+  durationMs: me.matchedAt ? now - me.matchedAt : null,
+});
+
 export class PongRoom {
-  constructor(state) {
+  constructor(state, env) {
     this.state = state;
+    this.env = env;
+    // Last stats pushed to the pulse feed, so unchanged counts are not resent.
+    this.lastStats = null;
     // Per-socket rate window. In memory only: losing it on hibernation just
     // hands a socket a fresh budget, which is harmless.
     this.rates = new Map();
@@ -66,7 +77,7 @@ export class PongRoom {
     }
     const peer = this.socket(me.partner);
     if (!peer) {
-      this.leave(ws, me);
+      await this.leave(ws, me, 'gone');
       return;
     }
     ws.serializeAttachment({ ...me, seen: now });
@@ -84,26 +95,33 @@ export class PongRoom {
       send(s, out);
     }
     if (winner) {
-      close(ws, 'over');
-      close(peer, 'over');
+      for (const s of [ws, peer]) {
+        s.serializeAttachment({ ...s.deserializeAttachment(), ended: true });
+        close(s, 'over');
+      }
+      await this.track('ended', { ...matchAttrs(me, now), reason: 'over', scoreA: score.a, scoreB: score.b });
+      await this.reportStats();
     }
   }
 
-  webSocketClose(ws) {
-    this.leave(ws, ws.deserializeAttachment());
+  async webSocketClose(ws) {
+    await this.leave(ws, ws.deserializeAttachment(), 'gone');
+    await this.reportStats(ws);
   }
 
-  webSocketError(ws) {
-    this.leave(ws, ws.deserializeAttachment());
+  async webSocketError(ws) {
+    await this.leave(ws, ws.deserializeAttachment(), 'gone');
+    await this.reportStats(ws);
   }
 
   async alarm() {
     const now = Date.now();
     for (const ws of this.state.getWebSockets()) {
       const a = ws.deserializeAttachment();
-      if (a?.partner && now - a.seen > IDLE_MS) {
+      if (a?.partner && !a.ended && now - a.seen > IDLE_MS) {
+        ws.serializeAttachment({ ...a, ended: true });
         close(ws, 'idle');
-        this.leave(ws, a);
+        await this.leave(ws, a, 'idle');
       }
     }
     await this.match(now);
@@ -114,16 +132,30 @@ export class PongRoom {
   }
 
   /** Tell the partner, drop them too — a match cannot continue one-sided. */
-  leave(ws, me) {
+  async leave(ws, me, reason) {
     this.rates.delete(ws);
-    if (!me?.partner) {
+    if (!me || me.ended) {
+      return;
+    }
+    const now = Date.now();
+    if (!me.partner) {
+      // Gave up in the lobby: demand nobody met.
+      await this.track('abandoned', { waitMs: now - me.since, atStop: me.stop != null });
       return;
     }
     const peer = this.socket(me.partner);
     if (peer) {
+      peer.serializeAttachment({ ...peer.deserializeAttachment(), ended: true });
       send(peer, { t: 'gone' });
       close(peer, 'gone');
     }
+    const score = me.score ?? { a: 0, b: 0 };
+    await this.track('ended', { ...matchAttrs(me, now), reason, scoreA: score.a, scoreB: score.b });
+  }
+
+  /** One `PongEvent` in New Relic: matched, ended (over|gone|idle) or abandoned. */
+  track(action, attrs) {
+    return recordEvent(this.env, 'PongEvent', { action, ...attrs });
   }
 
   async match(now) {
@@ -144,20 +176,63 @@ export class PongRoom {
     }
 
     const { pairs, nextCheckAt } = pairUp(waiters, now);
+    if (pairs.length) {
+      const day = kyivDay(now);
+      const games = gamesToday(await this.state.storage.get('games'), day, pairs.length);
+      await this.state.storage.put('games', games);
+    }
     for (const { a, b, sameStop } of pairs) {
       const seed = crypto.getRandomValues(new Uint32Array(1))[0];
       const score = { a: 0, b: 0 };
       for (const [id, role, partner] of [[a, 'a', b], [b, 'b', a]]) {
         const [ws, att] = byId.get(id);
-        ws.serializeAttachment({ ...att, partner, role, score, seen: now });
+        ws.serializeAttachment({ ...att, partner, role, score, seen: now, matchedAt: now, sameStop });
         send(ws, { t: 'matched', role, seed, sameStop });
       }
+      // `a` is the older waiter (pairUp serves oldest first): the longest wait.
+      await this.track('matched', { sameStop, waitMs: now - byId.get(a)[1].since });
       playing = true;
     }
 
     const wakes = [nextCheckAt, playing ? now + SWEEP_MS : null].filter((t) => t != null);
     if (wakes.length) {
       await this.state.storage.setAlarm(Math.min(...wakes));
+    }
+    await this.reportStats();
+  }
+
+  /**
+   * Push live counts to the pulse feed (/pulse page). Only open sockets count:
+   * one being closed — `closing`, or a partner just told to leave — is CLOSING.
+   */
+  async reportStats(closing) {
+    let playing = 0;
+    let waiting = 0;
+    for (const ws of this.state.getWebSockets()) {
+      if (ws === closing || ws.readyState !== 1 /* OPEN */) {
+        continue;
+      }
+      const a = ws.deserializeAttachment();
+      if (a?.partner) {
+        playing += 1;
+      } else if (a) {
+        waiting += 1;
+      }
+    }
+    const day = kyivDay(Date.now());
+    const { n: games } = gamesToday(await this.state.storage.get('games'), day, 0);
+    const stats = { playing, waiting, games, day };
+    const key = JSON.stringify(stats);
+    if (key === this.lastStats) {
+      return;
+    }
+    this.lastStats = key;
+    try {
+      const room = this.env.PULSE_ROOM.get(this.env.PULSE_ROOM.idFromName('global'));
+      await room.fetch('https://pulse/pong-stats', { method: 'POST', body: key });
+    } catch (_) {
+      // Stats are decoration; a failed push must not break a match.
+      this.lastStats = null;
     }
   }
 }

@@ -29,6 +29,10 @@ server: a `miss` gives the other side a point, and 5 wins. Rules live in
 | client to server | `{t:"paddle",x}`, `{t:"hit",x,y,vx,vy}`, `{t:"miss"}` |
 | server to client | `{t:"waiting"}`, `{t:"matched",role:"a"\|"b",seed,sameStop}`, `{t:"score",a,b,winner}`, `{t:"gone"}` |
 
+Live usage goes out on the `/ws` pulse feed as `{t:"pong",playing,waiting,games,day}`
+(sockets in a match, sockets in the lobby, matches started today in Kyiv time),
+sent on every change and once to each new subscriber.
+
 Limits: 40 frames/s per socket (over it closes with 1008), matched players idle
 for 15 s are dropped, and the socket closes with 1000 `over` once the match ends.
 

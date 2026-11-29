@@ -100,3 +100,12 @@ export function allowMessage(win, now) {
   }
   return win.count < RATE_LIMIT ? { start: win.start, count: win.count + 1 } : null;
 }
+
+/** Calendar day in Lviv, 'YYYY-MM-DD': "games today" restarts at local midnight. */
+export const kyivDay = (now) => new Date(now).toLocaleDateString('en-CA', { timeZone: 'Europe/Kyiv' });
+
+/** Day counter of started matches; a counter from an earlier day starts over. */
+export function gamesToday(counter, day, added) {
+  const n = counter?.day === day ? counter.n : 0;
+  return { day, n: n + added };
+}

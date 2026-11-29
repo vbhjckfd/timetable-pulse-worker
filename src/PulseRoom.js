@@ -1,3 +1,5 @@
+import { kyivDay } from "./pong.js";
+
 export class PulseRoom {
   constructor(state) {
     this.state = state;
@@ -13,7 +15,28 @@ export class PulseRoom {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.state.acceptWebSocket(server);
+      // Latest pong stats, so a fresh /pulse tab does not wait for the next change.
+      const pong = await this.state.storage.get("pong");
+      if (pong) {
+        const games = pong.day === kyivDay(Date.now()) ? pong.games : 0;
+        server.send(JSON.stringify({ t: "pong", ...pong, games }));
+      }
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Internal only: PongRoom reports its counts here. The entry worker routes
+    // just /ws and /signal to this room, so the path is not reachable from outside.
+    if (url.pathname === "/pong-stats" && request.method === "POST") {
+      const { playing, waiting, games, day } = await request.json();
+      const pong = { playing, waiting, games, day };
+      await this.state.storage.put("pong", pong);
+      const message = JSON.stringify({ t: "pong", ...pong });
+      for (const ws of this.state.getWebSockets()) {
+        try {
+          ws.send(message);
+        } catch (_) {}
+      }
+      return new Response("ok");
     }
 
     if (url.pathname === "/signal" && request.method === "POST") {
