@@ -1,4 +1,5 @@
 export { PulseRoom } from './PulseRoom.js';
+export { PongRoom } from './PongRoom.js';
 
 import { recordEvent } from './newrelic.js';
 
@@ -78,7 +79,7 @@ export default {
       // unknown caller a valid-looking response. The upgrade has to be checked
       // directly. Only browsers consume this feed, so a missing Origin is a
       // non-browser client and is refused with everything else.
-      if (url.pathname === '/ws') {
+      if (url.pathname === '/ws' || url.pathname === '/pong/ws') {
         const origin = request.headers.get('Origin') ?? '';
         if (!ALLOWED_ORIGINS.includes(origin)) {
           return report(new Response('Forbidden origin', { status: 403 }));
@@ -94,6 +95,12 @@ export default {
           return report(response);
         }
         return report(withCors(request, response));
+      }
+
+      // Stop pong: one lobby for the city, which also relays each match.
+      if (url.pathname === '/pong/ws') {
+        const stub = env.PONG_ROOM.get(env.PONG_ROOM.idFromName('city'));
+        return report(await stub.fetch(request));
       }
 
       return report(withCors(request, new Response('Not found', { status: 404 })));

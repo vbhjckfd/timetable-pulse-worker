@@ -14,6 +14,23 @@ Cloudflare Worker that acts as a real-time WebSocket broadcast hub for public-tr
 | ------ | --------- | -------------------------------- | ------------------------------------------------- |
 | `GET`  | `/ws`     | —                                | WebSocket upgrade; streams stop timetable queries |
 | `POST` | `/signal` | `Authorization: Bearer <secret>` | Broadcast a stop arrival timetable query          |
+| `GET`  | `/pong/ws?stop=<code>` | —                   | WebSocket upgrade; stop pong lobby and match relay |
+
+### Stop pong
+
+`PongRoom` (one Durable Object for the city) pairs players waiting at the same
+stop at once, and anyone city-wide after 10 s. It then relays frames between
+the two, rebuilding each from validated fields only. The score is kept on the
+server: a `miss` gives the other side a point, and 5 wins. Rules live in
+[src/pong.js](src/pong.js) and are tested with `npm test`.
+
+| Direction | Message |
+| --------- | ------- |
+| client to server | `{t:"paddle",x}`, `{t:"hit",x,y,vx,vy}`, `{t:"miss"}` |
+| server to client | `{t:"waiting"}`, `{t:"matched",role:"a"\|"b",seed,sameStop}`, `{t:"score",a,b,winner}`, `{t:"gone"}` |
+
+Limits: 40 frames/s per socket (over it closes with 1008), matched players idle
+for 15 s are dropped, and the socket closes with 1000 `over` once the match ends.
 
 ### Signal payload
 

@@ -26,9 +26,17 @@ NEW_RELIC_ACCOUNT_ID = "3352365"
 name = "PULSE_ROOM"
 class_name = "PulseRoom"
 
+[[durable_objects.bindings]]
+name = "PONG_ROOM"
+class_name = "PongRoom"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PulseRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["PongRoom"]
 
 # Applied per client IP to the public surface only — see src/index.js, which
 # exempts the authenticated /signal producer.
