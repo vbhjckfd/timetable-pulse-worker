@@ -187,7 +187,9 @@ export class PongRoom {
       for (const [id, role, partner] of [[a, 'a', b], [b, 'b', a]]) {
         const [ws, att] = byId.get(id);
         ws.serializeAttachment({ ...att, partner, role, score, seen: now, matchedAt: now, sameStop });
-        send(ws, { t: 'matched', role, seed, sameStop });
+        // Their stop lets the client show where the opponent waits (name + distance).
+        const partnerStop = byId.get(partner)[1].stop;
+        send(ws, { t: 'matched', role, seed, sameStop, partnerStop });
       }
       // `a` is the older waiter (pairUp serves oldest first): the longest wait.
       await this.track('matched', { sameStop, waitMs: now - byId.get(a)[1].since });
